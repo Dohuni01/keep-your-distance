@@ -122,7 +122,7 @@ Scale-out  100대 확장 전략 (근접 재프레이밍) 🟡 측정 단계 (테
 **목적**: 보유 하드웨어(1앵커+4태그)에서 꺼진 태그가 활성 태그의 갱신 주기를
 잡아먹지 않게 한다. **다중 앵커 RF 공존(C3)은 현 PoC에 해당 없음** (앵커 1대 확정).
 
-**구현된 내용** (`ancher_v1.ino`)
+**구현된 내용** (`anchor.ino`)
 - `SLOW_POLL_THRESHOLD`(10) / `SLOW_POLL_PERIOD`(5) 상수
 - `TagState.absentCount` / `pollSkip`, `TagReport.absent` 필드
 - 비위험 상태에서 10회 연속 no-range → 1-in-5 슬로 폴링 전환
@@ -158,7 +158,7 @@ Scale-out  100대 확장 전략 (근접 재프레이밍) 🟡 측정 단계 (테
 
 | 테스트 | 측정 대상 | 상태 | 위치 |
 |---|---|---|---|
-| **A** | 다중 앵커 충돌 곡선 (단일 채널 PER 상승) | 🟡 **도구 완료, 측정 대기** | `tests/anchor_collision_test/` |
+| **A** | 다중 앵커 충돌 곡선 (단일 채널 PER 상승) | 🟡 **도구 완료, 측정 대기** | `firmware/collision_test/` |
 | **B** | NLOS/금속 false-safe 봉투 (차폐 시 거짓 안전) | ⬜ | — |
 | **D** | 공간재사용 거리 (앵커 떼면 충돌 사라지는 거리) | ⬜ | 테스트 A 도구 재사용 |
 | **E** | 채널 분리 효과 (ch5/ch9 분리 시 충돌 제거) | ⬜ | 테스트 A 도구의 `TEST_CHANNEL` |

@@ -1,0 +1,5 @@
+build/
+safety_test
+.vscode/
+.DS_Store
+Thumbs.db

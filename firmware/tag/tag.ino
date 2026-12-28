@@ -146,7 +146,7 @@ void setup()
 
   Serial.println();
   Serial.println("=================================");
-  Serial.printf( "UWB TAG #%d READY (FIXED)\n", MY_TAG_ID);
+  Serial.printf( "UWB TAG #%d READY\n", MY_TAG_ID);
   Serial.printf( "SPI      : %ld Hz\n", (long)SPI_HZ);
   Serial.printf( "Frame    : poll=%d resp=%d typeIdx=%d\n", POLL_MSG_LEN, RESP_MSG_LEN, MSG_TYPE_IDX);
   Serial.printf( "RespDly  : %d uus\n", POLL_RX_TO_RESP_TX_DLY_UUS);

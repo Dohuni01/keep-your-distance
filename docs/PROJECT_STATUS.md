@@ -11,6 +11,15 @@ _Last updated: 2026-06-24 (하드웨어 동작 확인 및 프레임 구조 수�
 
 ---
 
+## 2026-12-29 변경 (⚠️ 실제 보드에서 확인 필요)
+
+- 위험 상태에서 신호가 끊기면 경고를 끄던 동작을 고쳤다. 이제 "통신 이상"으로 표시하고 경고를 유지한다.
+- 바로 앞에서 거리가 작은 음수로 나오면 버리지 않고 0m로 본다.
+- 판정 로직을 `safety_logic.h`로 분리하고 PC 테스트 20개를 추가했다.
+- 충돌 측정 도구의 프레임 형식을 현재 태그와 맞췄다.
+
+---
+
 ## 하드웨어
 
 | 항목 | 내용 |
@@ -76,8 +85,8 @@ _2026-06-23 시니어 임베디드/풀스택 리뷰 결과. 상세는 ROADMAP.md
 
 | ID | 발견 | 위치 | 영향 | 단계 | 상태 |
 |---|---|---|---|---|---|
-| **C1** | 5-샘플 이동평균 = 약 3초 탐지 지연 | `ancher_v1.ino` | 1.5m/s 접근 시 ~4.5m 좁혀진 뒤 탐지. **정지가 늦음** | A | ✅ 완료 (비대칭 median, 진입 3 / 이탈 5) |
-| **C2** | 태그 RX 타임아웃 없는 무한 스핀 | `tag_v1.ino` | 앵커 부재 시 10초마다 리부트(배터리·가용성 손실) | A | ✅ 완료 (`dwt_setrxtimeout(60000)` + re-arm) |
+| **C1** | 5-샘플 이동평균 = 약 3초 탐지 지연 | `anchor.ino` | 1.5m/s 접근 시 ~4.5m 좁혀진 뒤 탐지. **정지가 늦음** | A | ✅ 완료 (비대칭 median, 진입 3 / 이탈 5) |
+| **C2** | 태그 RX 타임아웃 없는 무한 스핀 | `tag.ino` | 앵커 부재 시 10초마다 리부트(배터리·가용성 손실) | A | ✅ 완료 (`dwt_setrxtimeout(60000)` + re-arm) |
 | **C3** | 앵커 간 RF 조율 없음 | 프로토콜 전반 (단일 채널 5) | 앵커 5대 동시 폴링 시 충돌 → 거짓 no-range | B | N/A (앵커 1대 고정 — 5보드 = 1앵커+4태그) |
 | **C4** | 타임스탬프가 `millis()`(가동시간) | 모든 MQTT payload | 앵커 간 상관·리부트 후 추적 불가 → 컴플라이언스 로그 무력 | C | ⬜ 미착수 |
 | **C5** | 안테나 딜레이 미교정 (±10~30cm) | `TX/RX_ANT_DLY 16385` | 3m 임계값에서 절반은 **늦게** 정지 | A | 🟡 2점 교정 SOP 주석화, 실측 교정은 하드웨어 필요 |
@@ -107,17 +116,14 @@ _2026-06-23 시니어 임베디드/풀스택 리뷰 결과. 상세는 ROADMAP.md
 ## 파일 구조
 
 ```
-UWB/
-├── Anchor/ancher_v1/ancher_v1.ino   Anchor 펌웨어 (Phase A·B 반영)
-├── Tag/tag_v1/tag_v1.ino            Tag 펌웨어 (Phase A C2 반영)
-├── dashboard/                       Mock 대시보드 (index.html, style.css, script.js)
-├── tests/
-│   └── anchor_collision_test/       테스트 A — 다중 앵커 충돌 측정 도구
-│       ├── anchor_collision_test.ino   (프로덕션 무수정 별도 스케치)
-│       └── README.md                   실행 절차·판정 기준
-├── PROJECT_STATUS.md                이 파일
-├── ROADMAP.md                       전체 로드맵 (Phase A~G + Scale-out)
-└── CLAUDE_CONTEXT.md                Claude 인스턴스용 컨텍스트
+firmware/
+├── anchor/          앵커 펌웨어 (anchor.ino, 판정 로직 safety_logic.h)
+├── tag/             태그 펌웨어
+└── collision_test/  앵커 여러 대의 신호 충돌 측정 도구
+tests/               판정 로직 테스트 (PC에서 실행)
+dashboard/           관제 화면 시안 (예시 데이터)
+prototypes/ble_rssi/ UWB 이전에 시도한 블루투스 방식
+docs/                현황, 로드맵, 제안서
 ```
 
 ---
@@ -143,7 +149,7 @@ UWB/
 ```powershell
 $cli = "C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe"
 $lib = "$env:USERPROFILE\Documents\Arduino\libraries"
-& $cli compile --fqbn esp32:esp32:esp32 --libraries $lib "C:\Users\bbk\Desktop\UWB\tests\anchor_collision_test"
+& $cli compile --fqbn esp32:esp32:esp32 --libraries $lib "firmware\collision_test"
 ```
 
 ---
@@ -159,7 +165,7 @@ $lib = "$env:USERPROFILE\Documents\Arduino\libraries"
 - 태그: **하이브리드**(blink=발견, 앵커 능동 폴링=안전). 순수 tag-initiated는 거짓안전 위험.
 - 최대 위험: **양성감지 의존 + NLOS 금속 false-safe** — 차폐된 작업자를 "부재"로 오분류.
 - **측정 우선**: 테스트 A(충돌)/B(NLOS)/D(재사용거리)/E(채널분리)로 물리 한계부터 측정.
-  - 테스트 A 도구 완료(`tests/anchor_collision_test/`), 측정 대기.
+  - 테스트 A 도구 완료(`firmware/collision_test/`), 측정 대기.
 
 상세 단계는 `ROADMAP.md`의 **Scale-out 전략** 섹션 참조.
 
@@ -176,7 +182,7 @@ uwb/anchor/{id}/status              — 헬스체크, 30초 주기, retain=true
 페이로드 예시 (⚠️ `ts`는 현재 epoch가 아닌 `millis()` — Phase C에서 교정):
 ```json
 // range
-{"raw":2.85,"filt":2.90,"danger":false,"ts":123456}
+{"raw":2.85,"filt":2.90,"danger":false,"absent":false,"link_lost":false,"ts":123456}
 // relay
 {"state":true,"ts":123456}
 // status

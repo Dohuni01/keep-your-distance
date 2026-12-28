@@ -7,7 +7,7 @@
  *    "no-range 발생률(PER)"이 얼마나 오르는지 측정한다.
  *    → 100대 확장이 물리적으로 가능한지 판단하는 1차 데이터.
  *
- *  프로덕션(ancher_v1.ino)과 동일하게 유지한 것:
+ *  프로덕션(anchor.ino)과 동일하게 유지한 것:
  *    - DW3000 config (채널/프리앰블/데이터레이트/STS)
  *    - 프레임 포맷, ANCHOR_ID/TAG_ID/MSG_TYPE 필드
  *    - SS-TWR 교환 시퀀스 + 안테나 딜레이 + RX 타임아웃
@@ -19,7 +19,7 @@
  *    - 성공/실패 카운터 + 주기적 통계 출력 추가
  *
  *  태그 펌웨어는 수정 불필요:
- *    tag_v1.ino는 어느 ANCHOR_ID의 poll이든 수락하므로,
+ *    tag.ino는 어느 ANCHOR_ID의 poll이든 수락하므로,
  *    앵커 1·2가 같은 태그를 폴링하면 태그가 각각에 응답한다.
  * ════════════════════════════════════════════════════════════════ */
 
@@ -63,14 +63,17 @@ extern dwt_txconfig_t txconfig_options;
 /* ── DW3000 타이밍 (프로덕션과 동일) ── */
 #define TX_ANT_DLY                 16385
 #define RX_ANT_DLY                 16385
-#define POLL_TX_TO_RESP_RX_DLY_UUS 240
-#define RESP_RX_TIMEOUT_UUS        3000
+#define SPI_HZ                     7000000L
+#define POLL_TX_TO_RESP_RX_DLY_UUS 500
+#define RESP_RX_TIMEOUT_UUS        5000
 
 /* ── 프레임 필드 인덱스 (프로덕션과 동일) ── */
 #define ALL_MSG_SN_IDX          2
 #define MSG_ANCHOR_ID_IDX       5
 #define MSG_TAG_ID_IDX          6
-#define MSG_TYPE_IDX            7
+#define MSG_MARKER0_IDX         7
+#define MSG_MARKER1_IDX         8
+#define MSG_TYPE_IDX            9
 #define RESP_MSG_POLL_RX_TS_IDX 10
 #define RESP_MSG_RESP_TX_TS_IDX 14
 
@@ -80,13 +83,15 @@ static dwt_config_t config = {
   (129 + 8 - 8), DWT_STS_MODE_OFF, DWT_STS_LEN_64, DWT_PDOA_M0
 };
 
-static uint8_t tx_poll_msg[] = {
+/* poll 12바이트: [0..9] 공통 + [10..11] FCS 자리 */
+static uint8_t tx_poll_msg[12] = {
   0x41, 0x88, 0, 0xCA, 0xDE,
-  0, 0, 0xE0, 0, 0
+  0, 0, 'U', 'W', 0xE0,
+  0, 0
 };
 
 static uint8_t  frame_seq_nb = 0;
-static uint8_t  rx_buffer[20];
+static uint8_t  rx_buffer[32];
 static uint32_t status_reg = 0;
 
 /* ── 통계 누적기 ── */
@@ -126,9 +131,12 @@ void setup()
   UART_init();
   Serial.begin(115200);
 
-  _fastSPI = SPISettings(16000000L, MSBFIRST, SPI_MODE0);
+  _fastSPI = SPISettings(SPI_HZ, MSBFIRST, SPI_MODE0);
   spiBegin(PIN_IRQ, PIN_RST);
   spiSelect(PIN_SS);
+  delay(2);
+
+  dwt_softreset();
   delay(2);
 
   while (!dwt_checkidlerc()) { Serial.println("IDLE FAILED"); delay(100); }
@@ -185,6 +193,8 @@ void loop()
 
       if (rx_buffer[MSG_ANCHOR_ID_IDX] == TEST_ANCHOR_ID &&
           rx_buffer[MSG_TAG_ID_IDX]    == TARGET_TAG_ID  &&
+          rx_buffer[MSG_MARKER0_IDX]   == 'U' &&
+          rx_buffer[MSG_MARKER1_IDX]   == 'W' &&
           rx_buffer[MSG_TYPE_IDX]      == 0xE1) {
         /* 내 타깃 태그가 나에게 보낸 유효 응답 → 거리 계산 */
         uint32_t poll_tx_ts = dwt_readtxtimestamplo32();

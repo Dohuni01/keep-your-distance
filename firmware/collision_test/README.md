@@ -12,11 +12,11 @@
 
 | 역할 | 펌웨어 | 설정 |
 |---|---|---|
-| 앵커 #1 (측정) | `anchor_collision_test.ino` | `TEST_ANCHOR_ID 1` |
-| 앵커 #2 (간섭원) | `anchor_collision_test.ino` | `TEST_ANCHOR_ID 2` |
-| 타깃 태그 | `Tag/tag_v1/tag_v1.ino` (그대로) | `MY_TAG_ID 1` |
+| 앵커 #1 (측정) | `collision_test.ino` | `TEST_ANCHOR_ID 1` |
+| 앵커 #2 (간섭원) | `collision_test.ino` | `TEST_ANCHOR_ID 2` |
+| 타깃 태그 | `firmware/tag/tag.ino` (그대로) | `MY_TAG_ID 1` |
 
-> 태그 펌웨어는 **수정 불필요**. tag_v1은 어느 앵커 ID의 poll이든 수락하므로
+> 태그 펌웨어는 **수정 불필요**. tag은 어느 앵커 ID의 poll이든 수락하므로
 > 앵커 1·2가 같은 태그(#1)를 동시에 노리면 충돌이 발생한다.
 
 배치: 태그를 두 앵커에서 **같은 거리(예: 2~3m)** 에 고정. 세 보드 모두 시야선(LOS) 확보.

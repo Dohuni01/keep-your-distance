@@ -60,7 +60,7 @@ GPS 신호 유무가 릴레이 동작에 영향을 주면 안 된다.
   순수 tag-initiated(blink 거리 추정)는 NLOS/충돌 시 거짓안전 위험이라 안전 시스템에 부적합.
 - **안전 vs 확장성 충돌 시 안전 우선.** 확장성은 영리한 프로토콜이 아니라 하드웨어(채널·앵커·작은 셀)로 되산다.
 - **측정 우선**: 확장 코드 전에 테스트 A(충돌)/B(NLOS)/D(재사용거리)/E(채널분리)로 물리 한계부터 잰다.
-  테스트 A 도구 = `tests/anchor_collision_test/` (프로덕션 무수정 별도 스케치).
+  테스트 A 도구 = `firmware/collision_test/` (프로덕션 무수정 별도 스케치).
 
 ---
 
@@ -80,10 +80,10 @@ Anchor가 등록된 태그를 순서대로 하나씩 호출한다.
 20cm 간격으로 릴레이 채터링(빠른 ON/OFF 반복)을 방지한다.
 또한 이탈 판정은 3회 연속이어야 한다 (CONFIRM_OFF_COUNT=3).
 
-### `noRangeTick`에서 `outsideCount` 리셋 금지
-신호가 끊겼을 때 outsideCount를 리셋하면,
-신호 단절 중에 이탈 카운트가 누적되지 않아 릴레이가 영원히 ON으로 남는다.
-`processNoRange`는 `outsideCount`를 건드리지 않는다.
+### 신호가 끊겨도 경고를 끄지 않는다
+위험 상태에서 신호가 20번 끊기면 `linkLost`로 표시하고 릴레이는 ON을 유지한다.
+작업자가 장비나 철판에 가려도 신호가 끊기므로, 끊김을 "안전"으로 해석하면 안 된다.
+3.2m 이상 떨어진 거리를 연속 확인해야만 해제한다. 태그 전원이 꺼진 경우에는 앵커를 재시작한다.
 
 ### WDT를 `taskUWB` 내부에서 등록
 `setup()`에서 `esp_task_wdt_add(NULL)`을 호출하면
@@ -106,8 +106,8 @@ Anchor가 비정상 종료(전원 차단, crash)되면
 ## 프레임 구조 (반드시 숙지)
 
 ```
-인덱스:  0     1     2     3     4     5          6        7        8    9
-값:    0x41  0x88  SEQ  0xCA  0xDE  ANCHOR_ID  TAG_ID  MSG_TYPE  0x00 0x00
+인덱스:  0     1     2     3     4     5          6        7    8    9
+값:    0x41  0x88  SEQ  0xCA  0xDE  ANCHOR_ID  TAG_ID   'U'  'W'  MSG_TYPE
 
 MSG_TYPE: 0xE0 = poll (Anchor → Tag)
           0xE1 = response (Tag → Anchor)
@@ -115,7 +115,8 @@ MSG_TYPE: 0xE0 = poll (Anchor → Tag)
 response 추가 필드:
   [10-13] poll_rx_ts  (uint32, 4바이트)
   [14-17] resp_tx_ts  (uint32, 4바이트)
-  총 18바이트
+  [18-19] FCS 자리
+  총 20바이트 (poll은 12바이트)
 ```
 
 SEQ(인덱스 2)는 비교 전 0으로 마스킹.
@@ -128,9 +129,9 @@ Tag는 MSG_TYPE + TAG_ID 두 필드만 검증 (어느 Anchor든 수락).
 
 | 파일 | 역할 |
 |---|---|
-| `Anchor/ancher_v1/ancher_v1.ino` | Anchor 펌웨어. Phase A(C1·C2)·B(적응형 폴링) 반영 |
-| `Tag/tag_v1/tag_v1.ino` | Tag 펌웨어. Phase A C2(RX 타임아웃) 반영 |
-| `tests/anchor_collision_test/` | 테스트 A — 다중 앵커 충돌 측정 도구 (프로덕션 무수정 별도 스케치) |
+| `firmware/anchor/anchor.ino` | Anchor 펌웨어. Phase A(C1·C2)·B(적응형 폴링) 반영 |
+| `firmware/tag/tag.ino` | Tag 펌웨어. Phase A C2(RX 타임아웃) 반영 |
+| `firmware/collision_test/` | 테스트 A — 다중 앵커 충돌 측정 도구 (프로덕션 무수정 별도 스케치) |
 | `PROJECT_STATUS.md` | 현재 구현 상태, 빌드 환경, 알려진 이슈, Scale-out 리뷰 |
 | `ROADMAP.md` | 전체 단계별 계획 + Scale-out 전략 |
 | `CLAUDE.md` | Arduino 빌드/플래시 명령, 핀 배열 등 |
@@ -143,8 +144,8 @@ Tag는 MSG_TYPE + TAG_ID 두 필드만 검증 (어느 Anchor든 수락).
 
 | ID | 결함 | 위치 | 단계 |
 |---|---|---|---|
-| C1 | 5-샘플 이동평균 = 약 3초 탐지 지연 (정지가 늦음) | `ancher_v1.ino:122` | A |
-| C2 | 태그 RX 타임아웃 없는 무한 스핀 → 앵커 부재 시 10초마다 리부트 | `tag_v1.ino:90-93` | A |
+| C1 | 5-샘플 이동평균 = 약 3초 탐지 지연 (정지가 늦음) | `anchor.ino` | A |
+| C2 | 태그 RX 타임아웃 없는 무한 스핀 → 앵커 부재 시 10초마다 리부트 | `tag.ino` | A |
 | C3 | 앵커 간 RF 조율 없음 → 다중 앵커 시 충돌 | 프로토콜 전반 | **N/A** (1앵커 고정) |
 | C4 | 타임스탬프가 `millis()`(가동시간), epoch 아님 | 모든 MQTT payload | C |
 | C5 | 안테나 딜레이 미교정 (±10~30cm) | `TX/RX_ANT_DLY 16385` | A |
@@ -176,7 +177,7 @@ C2 주의: PROJECT_STATUS의 "Tag WDT 리부트"는 "의도된 동작"으로 적
 - `taskNetwork` 스택 = 8192 (WiFi 내부 TLS 스택 고려). 줄이지 말 것
 - 태그 등록은 현재 컴파일 타임 고정 (`TAG_IDS[]`). 동적 레지스트리는 Phase C
 - 안테나 딜레이(16385)는 미교정 기본값. 실측 교정 전까지 거리 오차 ±10~30cm 예상 (Phase A 교정)
-- `WIFI_SSID`, `WIFI_PASSWORD`, `MQTT_BROKER`는 `ancher_v1.ino` 상단 define에서 수정
+- `WIFI_SSID`, `WIFI_PASSWORD`, `MQTT_BROKER`는 `anchor.ino` 상단 define에서 수정
 - MQTT 현재 평문 1883. 운영 전 TLS(8883) 전환 (Phase C)
 - payload `ts`는 현재 `millis()`(가동시간). epoch 아님 — 백엔드에서 수신 시각 별도 기록, Phase C에서 NTP 도입
 - GPS(GPIO16/17) 연결 전 보드 변종 확인 — ESP32-WROVER는 해당 핀이 PSRAM과 충돌

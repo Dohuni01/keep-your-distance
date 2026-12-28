@@ -558,7 +558,7 @@ function renderConnectionStatus() {
 
   if (server) {
     serverDot.className  = 'status-dot online';
-    serverText.textContent = 'Online';
+    serverText.textContent = CONFIG.USE_MOCK ? 'Demo' : 'Online';
     serverBadge.classList.add('connected');
   } else {
     serverDot.className  = 'status-dot offline';
@@ -568,7 +568,7 @@ function renderConnectionStatus() {
 
   if (mqtt) {
     mqttDot.className  = 'status-dot online';
-    mqttText.textContent = 'Connected';
+    mqttText.textContent = CONFIG.USE_MOCK ? 'Demo' : 'Connected';
     mqttBadge.classList.add('connected');
   } else {
     mqttDot.className  = 'status-dot offline';
@@ -867,6 +867,8 @@ function init() {
   /* 데이터 소스 시작 (Mock or WebSocket) */
   DataSource.start();
 
+  // 예시 데이터일 때는 실제 현장 화면으로 오해하지 않게 표시한다
+  if (CONFIG.USE_MOCK) document.getElementById('live-text').textContent = 'DEMO DATA';
   console.info(`[Init] 모드: ${CONFIG.USE_MOCK ? 'Mock' : 'WebSocket'}`);
 }
 
