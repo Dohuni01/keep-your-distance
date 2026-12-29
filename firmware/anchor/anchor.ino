@@ -5,6 +5,7 @@
 #include <WiFi.h>
 #include <PubSubClient.h>
 #include <string.h>
+#include "safety_logic.h"
 
 extern SPISettings _fastSPI;
 extern dwt_txconfig_t txconfig_options;
@@ -25,11 +26,7 @@ extern dwt_txconfig_t txconfig_options;
 static const uint8_t TAG_IDS[] = {2,3,4};
 static const int     NUM_TAGS  = sizeof(TAG_IDS) / sizeof(TAG_IDS[0]);
 
-/* ── 안전 거리 파라미터 ── */
-#define ENTER_DISTANCE_M   3.00
-#define EXIT_DISTANCE_M    3.20
-#define CONFIRM_OFF_COUNT  3
-#define NO_RANGE_OFF_COUNT 20
+/* 안전 거리와 판정 기준은 safety_logic.h에 있다 */
 #define RNG_DELAY_MS       150
 
 /* ── DW3000 타이밍 ──
@@ -41,14 +38,8 @@ static const int     NUM_TAGS  = sizeof(TAG_IDS) / sizeof(TAG_IDS[0]);
 #define POLL_TX_TO_RESP_RX_DLY_UUS 500
 #define RESP_RX_TIMEOUT_UUS        5000
 
-/* ── 워치독 / 필터 ── */
+/* ── 워치독 ── */
 #define WDT_TIMEOUT_S      15
-#define DIST_FILTER_SIZE    5
-#define ENTER_FILTER_SIZE   3
-
-/* ── Phase B: 적응형 폴링 ── */
-#define SLOW_POLL_THRESHOLD 10
-#define SLOW_POLL_PERIOD     5
 
 /* ── 프레임 필드 인덱스 ──
  * DW3000/Makerfabs 예제 구조를 유지한다.
@@ -112,19 +103,6 @@ static uint32_t status_reg = 0;
 bool relayState    = false;
 int  currentTagIdx = 0;
 
-struct TagState {
-  uint8_t id;
-  bool    inDanger;
-  int     outsideCount;
-  int     noRangeCount;
-  double  distBuf[DIST_FILTER_SIZE];
-  int     distIdx;
-  int     distCount;
-  double  lastFiltered;
-  int     absentCount;
-  uint8_t pollSkip;
-};
-
 static TagState tagStates[8];
 
 struct TagReport {
@@ -133,6 +111,7 @@ struct TagReport {
   float   distFiltered;
   bool    inDanger;
   bool    absent;
+  bool    linkLost;      /* 위험 중 신호 끊김 */
 };
 
 volatile bool      g_relayState         = false;
@@ -181,33 +160,6 @@ static void configureTaskWdt()
   }
 }
 
-static void pushSample(TagState &t, double raw)
-{
-  t.distBuf[t.distIdx] = raw;
-  t.distIdx = (t.distIdx + 1) % DIST_FILTER_SIZE;
-  if (t.distCount < DIST_FILTER_SIZE) t.distCount++;
-}
-
-static double medianOfLast(TagState &t, int n)
-{
-  if (n > t.distCount) n = t.distCount;
-  if (n <= 0) return -1.0;
-
-  double tmp[DIST_FILTER_SIZE];
-  for (int k = 0; k < n; k++) {
-    int idx = (t.distIdx - 1 - k + DIST_FILTER_SIZE * 2) % DIST_FILTER_SIZE;
-    tmp[k]  = t.distBuf[idx];
-  }
-
-  for (int i = 1; i < n; i++) {
-    double key = tmp[i];
-    int j = i - 1;
-    while (j >= 0 && tmp[j] > key) { tmp[j + 1] = tmp[j]; j--; }
-    tmp[j + 1] = key;
-  }
-  return tmp[n / 2];
-}
-
 static int relayOnLevel()  { return RELAY_ACTIVE_LOW ? LOW  : HIGH; }
 static int relayOffLevel() { return RELAY_ACTIVE_LOW ? HIGH : LOW;  }
 
@@ -236,10 +188,12 @@ static void updateRelay()
   Serial.println(anyDanger ? ">>> RELAY ON" : ">>> RELAY OFF (all safe)");
 }
 
-static void updateReport(int idx, float raw, float filtered, bool danger, bool absent)
+static void updateReport(int idx, float raw, float filtered)
 {
+  const TagState &t = tagStates[idx];
+  bool absent = !t.inDanger && t.absentCount >= SLOW_POLL_THRESHOLD;
   portENTER_CRITICAL(&g_reportMux);
-  g_tagReports[idx]      = {TAG_IDS[idx], raw, filtered, danger, absent};
+  g_tagReports[idx]      = {TAG_IDS[idx], raw, filtered, t.inDanger, absent, t.linkLost};
   g_reportTimestamp[idx] = (uint32_t)millis();
   portEXIT_CRITICAL(&g_reportMux);
 }
@@ -247,76 +201,44 @@ static void updateReport(int idx, float raw, float filtered, bool danger, bool a
 static void processTagDistance(int idx, double rawDist)
 {
   TagState &t = tagStates[idx];
+  double dist;
 
-  if (rawDist <= 0.0 || rawDist > 30.0) {
+  if (!normalizeDistance(rawDist, &dist)) {
     Serial.printf("[Tag#%d] invalid distance %.2fm -> treated as no range\n", t.id, rawDist);
     processNoRange(idx);
     return;
   }
 
-  t.noRangeCount = 0;
-  t.absentCount  = 0;
-  t.pollSkip     = 0;
-  pushSample(t, rawDist);
-
-  double enterDist = medianOfLast(t, ENTER_FILTER_SIZE);
-  double exitDist  = medianOfLast(t, DIST_FILTER_SIZE);
-  t.lastFiltered   = exitDist;
-
-  if (!t.inDanger) {
-    if (enterDist <= ENTER_DISTANCE_M) {
-      t.inDanger     = true;
-      t.outsideCount = 0;
-      Serial.printf("[Tag#%d] DANGER ENTER %.2fm -> RELAY ON\n", t.id, enterDist);
+  switch (onDistance(t, dist)) {
+    case EVENT_DANGER_ENTER:
       setRelay(true);
-    }
-  } else {
-    if (exitDist >= EXIT_DISTANCE_M) {
-      t.outsideCount++;
-      Serial.printf("[Tag#%d] outsideCount: %d\n", t.id, t.outsideCount);
-      if (t.outsideCount >= CONFIRM_OFF_COUNT) {
-        t.inDanger     = false;
-        t.outsideCount = 0;
-        Serial.printf("[Tag#%d] SAFE EXIT\n", t.id);
-        updateRelay();
-      }
-    } else {
-      t.outsideCount = 0;
-    }
+      Serial.printf("[Tag#%d] DANGER ENTER %.2fm -> RELAY ON\n", t.id, dist);
+      break;
+    case EVENT_SAFE_EXIT:
+      Serial.printf("[Tag#%d] SAFE EXIT\n", t.id);
+      updateRelay();
+      break;
+    default:
+      break;
   }
-
-  updateReport(idx, (float)rawDist, (float)t.lastFiltered, t.inDanger, false);
+  updateReport(idx, (float)dist, (float)t.lastFiltered);
 }
 
 static void processNoRange(int idx)
 {
   TagState &t = tagStates[idx];
 
-  if (t.inDanger) {
-    updateReport(idx, -1.0f, -1.0f, true, false);
-    t.noRangeCount++;
-    Serial.printf("[Tag#%d] noRangeCount: %d\n", t.id, t.noRangeCount);
-    if (t.noRangeCount >= NO_RANGE_OFF_COUNT) {
-      t.inDanger     = false;
-      t.noRangeCount = 0;
-      t.outsideCount = 0;
-      Serial.printf("[Tag#%d] NO RANGE TIMEOUT -> SAFE\n", t.id);
-      updateRelay();
-    }
-    return;
+  switch (onNoRange(t)) {
+    case EVENT_LINK_LOST:
+      Serial.printf("[Tag#%d] LINK LOST in danger -> RELAY stays ON\n", t.id);
+      break;
+    case EVENT_SLOW_POLL:
+      Serial.printf("[Tag#%d] 슬로 폴링 전환 (absent x%d) — 사이클 단축\n", t.id, t.absentCount);
+      break;
+    default:
+      break;
   }
-
-  t.absentCount++;
-  bool nowAbsent = (t.absentCount >= SLOW_POLL_THRESHOLD);
-  updateReport(idx, -1.0f, -1.0f, false, nowAbsent);
-
-  if (nowAbsent) {
-    t.pollSkip = SLOW_POLL_PERIOD - 1;
-    if (t.absentCount == SLOW_POLL_THRESHOLD) {
-      Serial.printf("[Tag#%d] 슬로 폴링 전환 (absent x%d) — 사이클 단축\n",
-                    t.id, t.absentCount);
-    }
-  }
+  updateReport(idx, -1.0f, -1.0f);
 }
 
 /* ════════════════════════════════════════════════════════
@@ -343,13 +265,14 @@ static void publishRange(PubSubClient &mqtt)
 
     if (r.distRaw < 0.0f) {
       snprintf(payload, sizeof(payload),
-               "{\"raw\":null,\"filt\":null,\"danger\":%s,\"absent\":%s,\"ts\":%lu}",
+               "{\"raw\":null,\"filt\":null,\"danger\":%s,\"absent\":%s,\"link_lost\":%s,\"ts\":%lu}",
                r.inDanger ? "true" : "false",
                r.absent   ? "true" : "false",
+               r.linkLost ? "true" : "false",
                (unsigned long)localTs[i]);
     } else {
       snprintf(payload, sizeof(payload),
-               "{\"raw\":%.2f,\"filt\":%.2f,\"danger\":%s,\"absent\":false,\"ts\":%lu}",
+               "{\"raw\":%.2f,\"filt\":%.2f,\"danger\":%s,\"absent\":false,\"link_lost\":false,\"ts\":%lu}",
                r.distRaw, r.distFiltered,
                r.inDanger ? "true" : "false",
                (unsigned long)localTs[i]);
@@ -617,15 +540,15 @@ void setup()
   relayInit();
 
   for (int i = 0; i < NUM_TAGS; i++) {
-    tagStates[i] = {TAG_IDS[i], false, 0, 0, {0}, 0, 0, 0.0, 0, 0};
-    updateReport(i, -1.0f, -1.0f, false, false);
+    tagStates[i] = makeTagState(TAG_IDS[i]);
+    updateReport(i, -1.0f, -1.0f);
   }
 
   configureTaskWdt();
 
   Serial.println();
   Serial.println("=================================");
-  Serial.printf( "UWB ANCHOR #%d  (FIXED)\n", ANCHOR_ID);
+  Serial.printf( "UWB ANCHOR #%d\n", ANCHOR_ID);
   Serial.printf( "Tags     : %d\n", NUM_TAGS);
   for (int i = 0; i < NUM_TAGS; i++) Serial.printf("  - Tag#%d\n", TAG_IDS[i]);
   Serial.printf( "Safety   : %.1fm / %.1fm (enter/exit)\n", ENTER_DISTANCE_M, EXIT_DISTANCE_M);

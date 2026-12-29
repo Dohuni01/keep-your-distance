@@ -1,0 +1,19 @@
+name: safety-logic-test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 위험 판정 로직 테스트
+        run: |
+          g++ -std=c++17 -Wall -Wextra tests/safety_logic_test.cpp -o safety_test
+          ./safety_test

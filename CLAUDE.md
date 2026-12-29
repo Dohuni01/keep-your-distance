@@ -14,8 +14,8 @@ This project uses the Arduino IDE. There is no build script — compile and uplo
 # Bundled arduino-cli (no standalone install needed)
 $cli = "C:\Program Files\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe"
 $lib = "$env:USERPROFILE\Documents\Arduino\libraries"
-& $cli compile --fqbn esp32:esp32:esp32 --libraries $lib Anchor/ancher_v1
-& $cli compile --fqbn esp32:esp32:esp32 --libraries $lib Tag/tag_v1
+& $cli compile --fqbn esp32:esp32:esp32 --libraries $lib firmware/anchor
+& $cli compile --fqbn esp32:esp32:esp32 --libraries $lib firmware/tag
 ```
 
 Serial monitor baud rate: **115200**
@@ -28,8 +28,8 @@ Required libraries: `dw3000` (Makerfabs DW3000 Arduino library), `SPI` (bundled)
 
 | Sketch | Role | Key output |
 |---|---|---|
-| `Anchor/ancher_v1/ancher_v1.ino` | Fixed device — initiates ranging, calculates distance, drives relay | GPIO 26 (relay) |
-| `Tag/tag_v1/tag_v1.ino` | Mobile device worn by worker — passive responder only | Serial "Responded" |
+| `firmware/anchor/anchor.ino` | Fixed device — initiates ranging, calculates distance, drives relay | GPIO 26 (relay) |
+| `firmware/tag/tag.ino` | Mobile device worn by worker — passive responder only | Serial "Responded" |
 
 ### Two-Way Ranging (TWR) Protocol
 
@@ -92,7 +92,16 @@ SPI speed: **7 MHz** (not 16 MHz — 7 MHz matches Makerfabs examples and is mor
 |---|---|
 | enterDist (median-3) ≤ 3.00 m | Relay ON immediately |
 | exitDist (median-5) ≥ 3.20 m × 3 consecutive readings | Relay OFF |
-| No valid range × 20 consecutive polls | Relay OFF (fail-safe) |
+| No valid range × 20 consecutive polls while in danger | Relay **stays ON**, `linkLost = true` |
+| Raw distance between −0.5 m and 0 m | Treated as 0 m (uncalibrated antenna delay) |
+
+The decision logic lives in `firmware/anchor/safety_logic.h` (no hardware dependency). Run the host tests after changing it:
+
+```
+g++ -std=c++17 -Wall -Wextra tests/safety_logic_test.cpp -o safety_test && ./safety_test
+```
+
+Never release the relay because of missing data. Only a confirmed distance ≥ 3.20 m may release it.
 
 Asymmetric filter (C1 fix): enter uses median(3) for fast response, exit uses median(5) for debounce.
 

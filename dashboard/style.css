@@ -1128,3 +1128,9 @@ body {
   .sidebar-left, .sidebar-right { display: none; }
   .header-subtitle { display: none; }
 }
+
+/* 목록이 길어지면 항목이 찌그러지지 않고 스크롤되게 한다 */
+.anchor-item,
+.tag-item,
+.danger-item,
+.event-item { flex-shrink: 0; }
